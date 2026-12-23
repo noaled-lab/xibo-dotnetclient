@@ -83,7 +83,8 @@ namespace XiboClient.Stats
 
             if (!File.Exists(this.databasePath))
             {
-                File.Create(this.databasePath);
+                // Dispose the stream right away so the file is not left locked when the database is opened
+                File.Create(this.databasePath).Dispose();
             }
 
             using (var connection = new SqliteConnection("Filename=" + this.databasePath))
