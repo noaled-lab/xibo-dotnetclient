@@ -86,6 +86,9 @@ namespace XiboClient
         // The window is contiguous: (_lastCommandCheck, now + 10s], so a slow tick cannot leave a gap.
         private DateTime _lastCommandCheck;
 
+        // Commands older than this are never run late (used at startup and after a long stall, e.g. sleep).
+        private static readonly TimeSpan CommandCatchUpWindow = TimeSpan.FromMinutes(2);
+
         // Commands already run, keyed by ScheduleId|Date|Code. Kept across schedule reloads so a command never runs twice.
         private readonly Dictionary<string, DateTime> _firedCommandKeys = new Dictionary<string, DateTime>();
 
@@ -116,8 +119,8 @@ namespace XiboClient
             // Screenshot
             _lastScreenShotDate = DateTime.MinValue;
 
-            // Startup grace: also run commands scheduled up to 2 minutes before this process started
-            _lastCommandCheck = DateTime.Now.AddMinutes(-2);
+            // Startup grace: also run commands scheduled up to CommandCatchUpWindow before this process started
+            _lastCommandCheck = DateTime.Now - CommandCatchUpWindow;
 
             // Create a new exchange manager
             exchangeManager = new ExchangeManager();
@@ -315,10 +318,21 @@ namespace XiboClient
                 _firedCommandKeys.Remove(key);
             }
 
+            // Commands due before this point are too old to run now (e.g. after sleep or a long stall)
+            DateTime catchUpFrom = now - CommandCatchUpWindow;
+
             foreach (ScheduleCommand command in _commands)
             {
                 if (command.Date <= from || command.Date > until)
                 {
+                    continue;
+                }
+
+                if (command.Date <= catchUpFrom)
+                {
+                    LogMessage.Error("ScheduleManager", "RunDueCommands", "Skipped command " + command.Code + " (schedule " + command.ScheduleId
+                        + ") scheduled " + command.Date.ToString("yyyy-MM-dd HH:mm:ss") + ": more than "
+                        + CommandCatchUpWindow.TotalMinutes + " minutes late");
                     continue;
                 }
 
