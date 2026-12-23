@@ -82,6 +82,13 @@ namespace XiboClient
         private Dictionary<string, Criteria> _criteria = new Dictionary<string, Criteria>();
         private bool _isWeatherCriteriaActive = false;
 
+        // Command window state.
+        // The window is contiguous: (_lastCommandCheck, now + 10s], so a slow tick cannot leave a gap.
+        private DateTime _lastCommandCheck;
+
+        // Commands already run, keyed by ScheduleId|Date|Code. Kept across schedule reloads so a command never runs twice.
+        private readonly Dictionary<string, DateTime> _firedCommandKeys = new Dictionary<string, DateTime>();
+
         /// <summary>
         /// Creates a new schedule Manager
         /// </summary>
@@ -108,6 +115,9 @@ namespace XiboClient
 
             // Screenshot
             _lastScreenShotDate = DateTime.MinValue;
+
+            // Startup grace: also run commands scheduled up to 2 minutes before this process started
+            _lastCommandCheck = DateTime.Now.AddMinutes(-2);
 
             // Create a new exchange manager
             exchangeManager = new ExchangeManager();
@@ -209,6 +219,8 @@ namespace XiboClient
 
                         Trace.WriteLine(new LogMessage("ScheduleManager - Run", "Schedule Timer Ticked"), LogType.Audit.ToString());
 
+                        DateTime tickStart = DateTime.Now;
+
                         // Schedule Criteria, clear expired criteria
                         ClearExipiredCriteria();
 
@@ -243,27 +255,20 @@ namespace XiboClient
                             ClientInfo.Instance.NotifyStatusToXmds();
                         }
 
-                        // Run any commands that occur in the next 10 seconds.
+                        // Run commands due since the last check, up to 10 seconds ahead.
                         DateTime now = DateTime.Now;
-                        DateTime tenSecondsTime = now.AddSeconds(10);
+                        DateTime until = now.AddSeconds(10);
+                        DateTime from = _lastCommandCheck;
 
-                        foreach (ScheduleCommand command in _commands)
+                        // Advance the window before running, so a failure here cannot replay old commands
+                        _lastCommandCheck = until;
+                        RunDueCommands(from, until, now);
+
+                        // Log slow ticks. The command window only stays gap-free while ticks are short.
+                        double tickSeconds = (DateTime.Now - tickStart).TotalSeconds;
+                        if (tickSeconds > 5)
                         {
-                            if (command.Date >= now && command.Date < tenSecondsTime && !command.HasRun)
-                            {
-                                try
-                                {
-                                    // We need to run this command
-                                    new Thread(new ThreadStart(command.Run)).Start();
-
-                                    // Mark run
-                                    command.HasRun = true;
-                                }
-                                catch (Exception e)
-                                {
-                                    Trace.WriteLine(new LogMessage("ScheduleManager - Run", "Cannot start Thread to Run Command: " + e.Message), LogType.Error.ToString());
-                                }
-                            }
+                            LogMessage.Info("ScheduleManager", "Run", "Schedule tick took " + tickSeconds.ToString("0.0") + "s");
                         }
                     }
                     catch (Exception ex)
@@ -294,6 +299,58 @@ namespace XiboClient
         }
 
         #region Methods
+
+        /// <summary>
+        /// Run every command whose date is in (from, until]. Each command runs once per ScheduleId + Date + Code.
+        /// </summary>
+        /// <param name="from">Exclusive lower bound (previous check time)</param>
+        /// <param name="until">Inclusive upper bound (check time + 10 seconds)</param>
+        /// <param name="now">Current time, used to log late execution</param>
+        private void RunDueCommands(DateTime from, DateTime until, DateTime now)
+        {
+            // Forget keys older than an hour. Commands that old can never fall in a window again.
+            DateTime pruneBefore = now.AddHours(-1);
+            foreach (string key in _firedCommandKeys.Where(k => k.Value < pruneBefore).Select(k => k.Key).ToList())
+            {
+                _firedCommandKeys.Remove(key);
+            }
+
+            foreach (ScheduleCommand command in _commands)
+            {
+                if (command.Date <= from || command.Date > until)
+                {
+                    continue;
+                }
+
+                // Code is included so two different commands at the same instant on one schedule both run
+                string key = command.ScheduleId + "|" + command.Date.Ticks + "|" + command.Code;
+                if (_firedCommandKeys.ContainsKey(key))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    if (now > command.Date)
+                    {
+                        double lateSeconds = (now - command.Date).TotalSeconds;
+                        LogMessage.Info("ScheduleManager", "RunDueCommands", "Command " + command.Code + " (schedule " + command.ScheduleId
+                            + ") scheduled " + command.Date.ToString("yyyy-MM-dd HH:mm:ss") + " ran " + lateSeconds.ToString("0.0") + "s late");
+                    }
+
+                    // We need to run this command
+                    new Thread(new ThreadStart(command.Run)).Start();
+
+                    // Mark run, both on the command and in the persistent key set
+                    command.HasRun = true;
+                    _firedCommandKeys[key] = command.Date;
+                }
+                catch (Exception e)
+                {
+                    Trace.WriteLine(new LogMessage("ScheduleManager - RunDueCommands", "Cannot start Thread to Run Command: " + e.Message), LogType.Error.ToString());
+                }
+            }
+        }
 
         /// <summary>
         /// Watcher status changed
@@ -424,6 +481,13 @@ namespace XiboClient
 
                     // Load in the schedule
                     LoadScheduleFromFile();
+
+                    // Log the commands loaded from the schedule
+                    foreach (ScheduleCommand command in _commands)
+                    {
+                        LogMessage.Info("ScheduleManager", "IsNewScheduleAvailable", "Loaded command code=" + command.Code
+                            + " date=" + command.Date.ToString("yyyy-MM-dd HH:mm:ss") + " scheduleId=" + command.ScheduleId);
+                    }
 
                     // Load in the layout change actions
                     LoadScheduleFromLayoutChangeActions();

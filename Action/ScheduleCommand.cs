@@ -45,7 +45,7 @@ namespace XiboClient.Action
             using (xmds.xmds statusXmds = new xmds.xmds())
             {
                 statusXmds.Url = ApplicationSettings.Default.XiboClient_xmds_xmds + "&method=notifyStatus";
-                statusXmds.NotifyStatusAsync(ApplicationSettings.Default.ServerKey, ApplicationSettings.Default.HardwareKey, "{\"lastCommandSuccess\":" + success + "}");
+                statusXmds.NotifyStatusAsync(ApplicationSettings.Default.ServerKey, ApplicationSettings.Default.HardwareKey, "{\"lastCommandSuccess\":" + success.ToString().ToLowerInvariant() + "}");
             }
         }
     }
