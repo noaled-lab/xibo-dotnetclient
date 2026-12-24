@@ -7,7 +7,7 @@ jobs:
     env:
       BASE_VERSION: "4.40.53"
       VERSION: "4.40.53.${{ github.run_number }}"
-      MPV_DEV_VERSION: "20260421-git-5921fe5"
+      MPV_DEV_VERSION: "20261210-git-afd386480c"
     steps:
     - uses: actions/checkout@v4
     
